@@ -1,0 +1,4 @@
+# 回滚用的原厂整包镜像留在本地，不进仓库（太大、且只对你这台机器有意义）
+stock/boot.img
+stock/init_boot.img
+*.zip

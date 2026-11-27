@@ -1,0 +1,97 @@
+# 微软自家 CI：Azure DevOps Pipelines
+# 公开项目（Public project）用 Microsoft-hosted agent 是免费且不限分钟的，
+# 比 GitHub Actions 更适合这种 2~3 小时的大编译。
+#
+# 用法：Azure DevOps → 新建 Project（Visibility 选 Public）→ Repos 里导入本仓库
+#      → Pipelines → New pipeline → 选 Existing YAML → 指向本文件 → Run
+
+trigger:
+  - main
+
+pr: none
+
+pool:
+  vmImage: ubuntu-22.04
+
+variables:
+  TWRP_DIR: $(Pipeline.Workspace)/twrp
+  MANIFEST: https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git
+  BRANCH: twrp-14.1
+
+steps:
+  - checkout: self
+
+  - script: |
+      sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android/sdk \
+                  /opt/hostedtoolcache/CodeQL /usr/local/share/boost 2>/dev/null || true
+      sudo apt-get clean
+      df -h /
+    displayName: 腾出磁盘空间
+
+  - script: |
+      sudo apt-get update -qq
+      sudo apt-get install -y -qq bc bison build-essential ccache curl flex \
+        g++-multilib gcc-multilib git gnupg gperf imagemagick lib32readline-dev \
+        lib32z1-dev libelf-dev liblz4-tool libsdl1.2-dev libssl-dev libxml2 \
+        libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc \
+        zip zlib1g-dev python3 openjdk-11-jdk unzip
+    displayName: 安装依赖
+
+  - script: |
+      git config --global user.name  "azure-pipelines"
+      git config --global user.email "azure-pipelines@local"
+      git config --global http.postBuffer 524288000
+      mkdir -p ~/bin
+      curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+      chmod a+x ~/bin/repo
+      echo "##vso[task.prependpath]$HOME/bin"
+    displayName: 准备 git / repo
+
+  - script: |
+      mkdir -p $(TWRP_DIR) && cd $(TWRP_DIR)
+      repo init -u $(MANIFEST) -b $(BRANCH) --depth=1
+      repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
+    displayName: repo init && sync
+    timeoutInMinutes: 120
+
+  - script: |
+      mkdir -p $(TWRP_DIR)/device/oneplus
+      cp -a "$(Build.SourcesDirectory)/device/oneplus/ossi" $(TWRP_DIR)/device/oneplus/ossi
+      ls -l $(TWRP_DIR)/device/oneplus/ossi
+    displayName: 放入设备树
+
+  - script: |
+      cd $(TWRP_DIR)
+      source build/envsetup.sh
+      export ALLOW_MISSING_DEPENDENCIES=true
+      export LC_ALL=C
+      lunch twrp_ossi-eng
+      mka bootimage -j$(nproc --all) 2>&1 | tail -n 80
+    displayName: 编译 bootimage
+    timeoutInMinutes: 200
+
+  - script: |
+      OUT=$(TWRP_DIR)/out/target/product/ossi
+      if [ -f "$OUT/boot.img" ]; then
+        cp "$OUT/boot.img" "$OUT/boot-twrp-ossi.img"
+      else
+        cd $(TWRP_DIR)
+        source build/envsetup.sh
+        export ALLOW_MISSING_DEPENDENCIES=true
+        lunch twrp_ossi-eng
+        mka recoveryimage -j$(nproc --all) 2>&1 | tail -n 40
+        python3 system/tools/mkbootimg/unpack_bootimg.py --boot_img "$OUT/recovery.img" --out "$OUT/u"
+        python3 system/tools/mkbootimg/mkbootimg.py \
+                --header_version 4 --pagesize 4096 \
+                --kernel "$(Build.SourcesDirectory)/device/oneplus/ossi/prebuilt/kernel" \
+                --ramdisk "$OUT/u/ramdisk" \
+                --os_version 14.0.0 --os_patch_level 2026-09 \
+                -o "$OUT/boot-twrp-ossi.img"
+      fi
+      ls -l "$OUT"/*.img | tail -n 20
+    displayName: 兜底重打包
+    condition: succeededOrFailed()
+
+  - publish: $(TWRP_DIR)/out/target/product/ossi
+    artifact: twrp-ossi-$(Build.BuildId)
+    displayName: 上传产物

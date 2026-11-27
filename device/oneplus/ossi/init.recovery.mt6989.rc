@@ -1,0 +1,46 @@
+# recovery init —— OnePlus PLF110 / ossi / MT6989
+# 原厂是在 vendor 里 insmod 277 个 .ko（都在 vendor_boot 的 /lib/modules），
+# recovery 只需要显示 + 触摸 + 充电/USB 这几类，多余的不要加载，省得踩依赖。
+
+on early-init
+    write /proc/sys/kernel/printk 4
+    mkdir /mnt/vendor 0771 root system
+
+on init
+    export PATH /sbin:/system/bin:/system/xbin
+    # MTK 平台在 recovery 下别再起 thermal/power HAL
+    write /sys/module/mtk_thermal/parameters/enable 0
+
+on fs
+    # ---------------- 显示链路 ----------------
+    insmod /vendor/lib/modules/mtk_disp_notify.ko
+    insmod /vendor/lib/modules/mtk_panel_ext.ko
+    insmod /vendor/lib/modules/drm_display_helper.ko
+    insmod /vendor/lib/modules/leds-mtk-disp.ko
+    insmod /vendor/lib/modules/pwm-mtk-disp.ko
+
+    # !待确认 面板：本机的 lcm 型号从 `adb shell dmesg | grep -i lcm` 或 /proc/cmdline 里看，
+    # 只留对应的那一个，全开会互相抢占 DSI：
+    # insmod /vendor/lib/modules/panel_ab948_p_7_a0020_dsi_cmd.ko
+    # insmod /vendor/lib/modules/panel_ae037_p_3_a0026_dsi_vdo.ko
+    # insmod /vendor/lib/modules/panel-alpha-jdi-nt36672e-vdo-60hz.ko
+    # insmod /vendor/lib/modules/panel-nt37801-cmd-fhd-plus.ko
+
+    # ---------------- 触摸 ----------------
+    insmod /vendor/lib/modules/oplus_bsp_tp_common.ko
+    insmod /vendor/lib/modules/oplus_bsp_tp_custom.ko
+    insmod /vendor/lib/modules/oplus_bsp_tp_notify.ko
+    insmod /vendor/lib/modules/oplus_bsp_tp_syna_common.ko
+    insmod /vendor/lib/modules/oplus_bsp_tp_tcm_S3910.ko
+    insmod /vendor/lib/modules/oplus_bsp_tp_ft3683g.ko
+    insmod /vendor/lib/modules/oplus_bsp_tp_focal_common.ko
+    insmod /vendor/lib/modules/oplus_bsp_synaptics_tcm2.ko
+
+    # ---------------- 充电 / USB ----------------
+    insmod /vendor/lib/modules/charger_class.ko
+    insmod /vendor/lib/modules/mtk_charger_algorithm_class.ko
+    insmod /vendor/lib/modules/extcon-mtk-usb.ko
+    insmod /vendor/lib/modules/usb_boost.ko
+
+on property:sys.usb.config=adb
+    write /sys/class/android_usb/android0/enable 0

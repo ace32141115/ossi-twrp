@@ -1,0 +1,37 @@
+# TWRP fstab (v2 格式) —— 依据原厂 /vendor/first_stage_ramdisk/fstab.mt6989 改写
+# 字段：<挂载点> <类型> <设备> <备用设备> flags=<...>;<...>
+#
+# 原厂 /data 是 f2fs + FBE(aes-256-xts:aes-256-cts:v2) + metadata 加密(keydir 在 /metadata)，
+# 这里保留 encryptable 只是让 TWRP 知道它是加密的；实际解密依赖 Trustonic keymaster，首次基本解不开。
+
+# ---------------------------------------------------------------- 元数据 / 厂商小分区
+/metadata               f2fs   /dev/block/by-name/metadata                                  flags=display="Metadata";check
+/persist                ext4   /dev/block/by-name/persist                                   flags=display="Persist"
+/mnt/vendor/protect_f   ext4   /dev/block/by-name/protect1                                  flags=display="protect_f"
+/mnt/vendor/protect_s   ext4   /dev/block/by-name/protect2                                  flags=display="protect_s"
+/mnt/vendor/nvdata      ext4   /dev/block/by-name/nvdata                                    flags=display="nvdata"
+/mnt/vendor/nvcfg       ext4   /dev/block/by-name/nvcfg                                     flags=display="nvcfg"
+
+# ---------------------------------------------------------------- 数据分区
+/data                   f2fs   /dev/block/by-name/userdata                                  flags=display="Data";fsflags=noatime,nosuid,nodev,discard,noflush_merge,inlinecrypt,reserve_root=134217;length=-16384;check;encryptable=footer
+
+# ---------------------------------------------------------------- 动态分区（super 里的逻辑分区）
+/system_root            erofs  /dev/block/mapper/system                                    flags=display="System";slotselect;logical;readonly
+/system_ext             erofs  /dev/block/mapper/system_ext                                flags=display="System_ext";slotselect;logical;readonly
+/vendor                 erofs  /dev/block/mapper/vendor                                    flags=display="Vendor";slotselect;logical;readonly
+/product                erofs  /dev/block/mapper/product                                   flags=display="Product";slotselect;logical;readonly
+/odm                    erofs  /dev/block/mapper/odm                                       flags=display="ODM";slotselect;logical;readonly
+/odm_dlkm               erofs  /dev/block/mapper/odm_dlkm                                  flags=display="ODM_DLKM";slotselect;logical
+/vendor_dlkm            erofs  /dev/block/mapper/vendor_dlkm                               flags=display="Vendor_DLKM";slotselect;logical
+/system_dlkm            erofs  /dev/block/mapper/system_dlkm                               flags=display="System_DLKM";slotselect;logical
+
+# ---------------------------------------------------------------- 可移动存储
+/external_sd            auto   /dev/block/mmcblk1p1   /dev/block/mmcblk0p1                 flags=display="MicroSD";storage;wipeingui;removable
+/usb_otg                auto   /dev/block/sda1        /dev/block/sda                       flags=display="USB-OTG";storage;wipeingui;removable
+
+# ---------------------------------------------------------------- 其他
+/misc                   emmc   /dev/block/by-name/misc                                     flags=display="Misc"
+/boot                   emmc   /dev/block/by-name/boot                                     flags=display="Boot";slotselect
+/init_boot              emmc   /dev/block/by-name/init_boot                                flags=display="Init_Boot"
+/vendor_boot            emmc   /dev/block/by-name/vendor_boot                              flags=display="Vendor_Boot"
+/dtbo                   emmc   /dev/block/by-name/dtbo                                     flags=display="DTBO"
