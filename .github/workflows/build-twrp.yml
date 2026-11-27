@@ -8,7 +8,7 @@ on:
 jobs:
   build:
     # 白嫖的免费 runner：4 vCPU / 16 GB 内存 / 约 70 GB 磁盘
-    # 单 job 上限 6 小时，这份配置正常 2~3 小时能出包
+    # 单 job 上限 6 小时
     runs-on: ubuntu-22.04
     timeout-minutes: 355
 
@@ -42,12 +42,15 @@ jobs:
           chmod a+x ~/bin/repo
           echo "$HOME/bin" >> $GITHUB_PATH
 
-      - name: 缓存 repo 源码（重复跑能省 2/3 时间）
-        uses: actions/cache@v4
+      - name: 恢复源码缓存
+        id: cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/twrp/.repo
-          key: twrp-14.1-repo-${{ github.run_id }}
-          restore-keys: twrp-14.1-repo-
+          key: twrp-14.1-repo-v2
+          restore-keys: |
+            twrp-14.1-repo-v2
+            twrp-14.1-repo-
 
       - name: repo init && sync
         run: |
@@ -55,6 +58,13 @@ jobs:
           repo init -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git \
                     -b twrp-14.1 --depth=1
           repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
+
+      - name: 保存源码缓存（失败也存，下次重跑只花 2 分钟）
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/twrp/.repo
+          key: twrp-14.1-repo-v2
 
       - name: 放入设备树
         run: |
@@ -64,12 +74,17 @@ jobs:
 
       - name: 编译 bootimage
         run: |
+          set -o pipefail
           cd ~/twrp
           source build/envsetup.sh
           export ALLOW_MISSING_DEPENDENCIES=true
           export LC_ALL=C
-          lunch twrp_ossi-eng
-          mka bootimage -j$(nproc --all) 2>&1 | tail -n 60
+          echo "--- 可选 release 配置（诊断用）---"
+          ls build/release 2>/dev/null | head -20 || echo "无 build/release 目录"
+          echo "--- lunch ---"
+          lunch twrp_ossi-trunk_staging-eng
+          echo "--- mka ---"
+          mka bootimage -j$(nproc --all) 2>&1 | tail -n 200
 
       - name: 兜底打包（bootimage 没产出时用 recoveryimage 的 ramdisk 重打包）
         run: |
@@ -78,10 +93,11 @@ jobs:
             cp "$OUT/boot.img" "$OUT/boot-twrp-ossi.img"
             echo "bootimage 直接产出，OK"
           else
+            set -o pipefail
             cd ~/twrp
             source build/envsetup.sh
-            lunch twrp_ossi-eng
-            mka recoveryimage -j$(nproc --all) 2>&1 | tail -n 40
+            lunch twrp_ossi-trunk_staging-eng
+            mka recoveryimage -j$(nproc --all) 2>&1 | tail -n 100
             python3 system/tools/mkbootimg/unpack_bootimg.py \
                     --boot_img "$OUT/recovery.img" --out "$OUT/u"
             python3 system/tools/mkbootimg/mkbootimg.py \
@@ -91,7 +107,7 @@ jobs:
                     --os_version 14.0.0 --os_patch_level 2026-09 \
                     -o "$OUT/boot-twrp-ossi.img"
           fi
-          ls -l "$OUT"/*.img | tail -n 20
+          ls -l "$OUT"/*.img 2>/dev/null | tail -n 20
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
@@ -104,7 +120,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: 失败时打印日志尾巴
+      - name: 失败时打印环境信息
         if: failure()
         run: |
           ls -l ~/twrp/out/target/product/ossi 2>/dev/null | tail -n 30 || true

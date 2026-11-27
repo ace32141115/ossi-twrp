@@ -18,5 +18,6 @@ PRODUCT_MODEL := PLF110
 PRODUCT_MANUFACTURER := OnePlus
 PRODUCT_RELEASE_NAME := PLF110
 
-# minimal manifest 下缺少的配置项兜底
-PRODUCT_SHIPPING_API_LEVEL := 37
+# 编译基线是 AOSP 14（SDK 34），这里必须跟基线一致；
+# 写 37（设备真实 API）会被 soong 判为高于平台版本而报错
+PRODUCT_SHIPPING_API_LEVEL := 34
