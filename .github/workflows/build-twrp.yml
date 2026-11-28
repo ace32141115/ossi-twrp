@@ -82,7 +82,7 @@ jobs:
           echo "--- 可选 release 配置（诊断用）---"
           ls build/release 2>/dev/null | head -20 || echo "无 build/release 目录"
           echo "--- lunch ---"
-          lunch twrp_ossi-trunk_staging-eng
+          lunch twrp_ossi-ap2a-eng
           echo "--- mka ---"
           mka bootimage -j$(nproc --all) 2>&1 | tail -n 200
 
@@ -96,7 +96,7 @@ jobs:
             set -o pipefail
             cd ~/twrp
             source build/envsetup.sh
-            lunch twrp_ossi-trunk_staging-eng
+            lunch twrp_ossi-ap2a-eng
             mka recoveryimage -j$(nproc --all) 2>&1 | tail -n 100
             python3 system/tools/mkbootimg/unpack_bootimg.py \
                     --boot_img "$OUT/recovery.img" --out "$OUT/u"
