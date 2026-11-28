@@ -49,15 +49,23 @@ BOARD_INIT_BOOT_IMAGE_PARTITION_SIZE := 8388608
 BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE := 67108864
 BOARD_DTBOIMG_PARTITION_SIZE := 1155072
 
-# A/B + recovery-as-boot：本机没有 recovery 分区，
-# TWRP 的 ramdisk 打进 boot.img，正常开机仍然走原厂 init_boot。
+# A/B：本机没有 recovery 分区。
+# 已实证：原厂 recovery 根文件系统是 vendor_boot 里的 RECOVERY 分片
+#   （vendor_boot 分片表 entry[1] type=2 name='recovery'，压缩 12.27 MB）。
+# 所以不能用 BOARD_USES_RECOVERY_AS_BOOT（那会把 ramdisk 塞进 boot，boot 原厂 ramdisk 是 0 字节），
+# 必须用 MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT，让 mkbootimg 生成带 RECOVERY 分片的 vendor_boot。
 AB_OTA_UPDATER := true
 # core/Makefile:6135 强制要求：开了 AB_OTA_UPDATER 就必须给分区清单，
 # 否则 ckati 直接 error。这里只影响 OTA 包生成，编译 boot 镜像用不到，
 # 但清单不能为空，按本机实际 by-name 条目填。
 AB_OTA_PARTITIONS := boot init_boot vendor_boot dtbo vbmeta vbmeta_system vbmeta_vendor
-BOARD_USES_RECOVERY_AS_BOOT := true
+BOARD_MOVE_RECOVERY_RESOURCES_TO_VENDOR_BOOT := true
 BOARD_USES_METADATA_PARTITION := true
+
+# vendor_boot 里的设备树：直接把原厂 vendor_boot 的 dtb 段（462,480 B）当作 dtb.img 预置，
+# 保证 VNDRBOOT v4 镜像里的 dtb 与原厂逐字节一致（否则屏幕/触摸节点都对不上）。
+BOARD_PREBUILT_DTBIMAGE_DIR := $(DEVICE_PATH)/prebuilt/dtb
+BOARD_INCLUDE_DTB_IN_BOOTIMG := true
 
 # !待确认：super 总大小只在需要打包 super 时才用得上，
 # 取 `adb shell blockdev --getsize64 /dev/block/by-name/super`

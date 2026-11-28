@@ -72,7 +72,7 @@ jobs:
           cp -a "$GITHUB_WORKSPACE/device/oneplus/ossi" ~/twrp/device/oneplus/ossi
           ls -l ~/twrp/device/oneplus/ossi
 
-      - name: 编译 bootimage
+      - name: 编译镜像（boot + vendor_boot）
         run: |
           set -o pipefail
           cd ~/twrp
@@ -84,39 +84,47 @@ jobs:
           echo "--- lunch ---"
           lunch twrp_ossi-ap2a-eng
           echo "--- mka ---"
-          mka bootimage -j$(nproc --all) 2>&1 | tail -n 200
+          mka bootimage vendor_bootimage -j$(nproc --all) 2>&1 | tail -n 200
 
-      - name: 兜底打包（bootimage 没产出时用 recoveryimage 的 ramdisk 重打包）
+      - name: 校验产物（vendor_boot 分片表）
         run: |
           OUT=~/twrp/out/target/product/ossi
-          if [ -f "$OUT/boot.img" ]; then
-            cp "$OUT/boot.img" "$OUT/boot-twrp-ossi.img"
-            echo "bootimage 直接产出，OK"
+          ls -l $OUT/*.img 2>/dev/null | tail -n 20
+          VB=$OUT/vendor_boot.img
+          if [ -f "$VB" ]; then
+            python3 - "$VB" <<'PY'
+import struct, sys
+d = open(sys.argv[1],'rb').read()
+u = lambda o: struct.unpack_from('<I', d, o)[0]
+print('magic      =', d[:8].decode(errors='replace'))
+print('version    =', u(8))
+print('page       =', u(12))
+print('vb_rd_size =', u(24))
+print('header_sz  =', u(2096))
+print('dtb_size   =', u(2100))
+num, ent = u(2116), u(2120)
+print('fragments  =', num, 'entry_size', ent)
+page, hs, vs, ds = u(12), u(2096), u(24), u(2100)
+tz = lambda x: (x + page - 1)//page*page
+r0 = tz(hs); d0 = tz(tz(hs) + vs); t0 = tz(d0 + ds)
+for i in range(num):
+    o = t0 + i*ent
+    print('  entry[%d] type=%d size=%d off=%d name=%r' % (
+        i, u(o+8), u(o), u(o+4), d[o+12:o+44].rstrip(b'\0').decode(errors='replace')))
+PY
           else
-            set -o pipefail
-            cd ~/twrp
-            source build/envsetup.sh
-            lunch twrp_ossi-ap2a-eng
-            mka recoveryimage -j$(nproc --all) 2>&1 | tail -n 100
-            python3 system/tools/mkbootimg/unpack_bootimg.py \
-                    --boot_img "$OUT/recovery.img" --out "$OUT/u"
-            python3 system/tools/mkbootimg/mkbootimg.py \
-                    --header_version 4 --pagesize 4096 \
-                    --kernel "$GITHUB_WORKSPACE/device/oneplus/ossi/prebuilt/kernel" \
-                    --ramdisk "$OUT/u/ramdisk" \
-                    --os_version 14.0.0 --os_patch_level 2026-09 \
-                    -o "$OUT/boot-twrp-ossi.img"
+            echo "!! vendor_boot.img 未产出"
           fi
-          ls -l "$OUT"/*.img 2>/dev/null | tail -n 20
+          if [ -f "$OUT/boot.img" ]; then cp "$OUT/boot.img" "$OUT/boot-twrp-ossi.img"; fi
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
           name: twrp-ossi-${{ github.run_number }}
           path: |
+            ~/twrp/out/target/product/ossi/vendor_boot.img
             ~/twrp/out/target/product/ossi/boot-twrp-ossi.img
             ~/twrp/out/target/product/ossi/boot.img
-            ~/twrp/out/target/product/ossi/recovery.img
           if-no-files-found: warn
           retention-days: 14
 
