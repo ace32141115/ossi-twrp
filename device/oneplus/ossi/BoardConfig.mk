@@ -110,10 +110,15 @@ TW_LOAD_VENDOR_BOOT_MODULES := true
 # !待确认：触摸节点如果不是 event0/1/2，用 `adb shell getevent -pl` 查出来填这里
 # TW_INPUT_BLACKLIST := "hbtp_vm"
 
-# 加密：原厂 /data 是 f2fs + FBE(v2) + metadata 加密 + Trustonic TEE keymaster，
-# 打开只是让 TWRP 能识别“已加密”，首次上机基本解不开，别指望。
-TW_INCLUDE_CRYPTO := true
-TW_CRYPTO_USE_SYSTEM_VOLD := true
+# 加密：原厂 /data 是 f2fs + FBE(v2) + metadata 加密 + Trustonic TEE keymaster。
+# 打开 FBE 会让 TWRP 的 libtar 去链 android.security.apc / keystore2 / fscrypt 一整批
+# AIDL NDK 库（bootable/recovery/libtar/Android.mk 里 TW_INCLUDE_CRYPTO_FBE 分支），
+# minimal manifest 里这些 stub 生成不出来，必然 FAILED: missing ... .so.toc。
+# 本机 TEE 是 Trustonic 闭源实现，就算编进去也解不开 /data，所以先关掉，
+# 优先级是“能亮屏、能读分区、能刷 boot/super”，而不是解密。
+TW_INCLUDE_CRYPTO := false
+# TW_INCLUDE_CRYPTO_FBE := true
+# TW_CRYPTO_USE_SYSTEM_VOLD := true
 
 # ------------------------------------------------------------------ 编译环境
 ALLOW_MISSING_DEPENDENCIES := true
