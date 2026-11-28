@@ -52,6 +52,10 @@ BOARD_DTBOIMG_PARTITION_SIZE := 1155072
 # A/B + recovery-as-boot：本机没有 recovery 分区，
 # TWRP 的 ramdisk 打进 boot.img，正常开机仍然走原厂 init_boot。
 AB_OTA_UPDATER := true
+# core/Makefile:6135 强制要求：开了 AB_OTA_UPDATER 就必须给分区清单，
+# 否则 ckati 直接 error。这里只影响 OTA 包生成，编译 boot 镜像用不到，
+# 但清单不能为空，按本机实际 by-name 条目填。
+AB_OTA_PARTITIONS := boot init_boot vendor_boot dtbo vbmeta vbmeta_system vbmeta_vendor
 BOARD_USES_RECOVERY_AS_BOOT := true
 BOARD_USES_METADATA_PARTITION := true
 
