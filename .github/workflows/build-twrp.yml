@@ -84,7 +84,7 @@ jobs:
           echo "--- lunch ---"
           lunch twrp_ossi-ap2a-eng
           echo "--- mka ---"
-          mka bootimage vendor_bootimage -j$(nproc --all) 2>&1 | tail -n 200
+          mka bootimage vendorbootimage -j$(nproc --all) 2>&1 | tail -n 200
 
       - name: 校验产物（vendor_boot 分片表）
         run: |
