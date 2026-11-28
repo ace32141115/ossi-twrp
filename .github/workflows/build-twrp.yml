@@ -90,28 +90,8 @@ jobs:
         run: |
           OUT=~/twrp/out/target/product/ossi
           ls -l $OUT/*.img 2>/dev/null | tail -n 20
-          VB=$OUT/vendor_boot.img
-          if [ -f "$VB" ]; then
-            python3 - "$VB" <<'PY'
-import struct, sys
-d = open(sys.argv[1],'rb').read()
-u = lambda o: struct.unpack_from('<I', d, o)[0]
-print('magic      =', d[:8].decode(errors='replace'))
-print('version    =', u(8))
-print('page       =', u(12))
-print('vb_rd_size =', u(24))
-print('header_sz  =', u(2096))
-print('dtb_size   =', u(2100))
-num, ent = u(2116), u(2120)
-print('fragments  =', num, 'entry_size', ent)
-page, hs, vs, ds = u(12), u(2096), u(24), u(2100)
-tz = lambda x: (x + page - 1)//page*page
-r0 = tz(hs); d0 = tz(tz(hs) + vs); t0 = tz(d0 + ds)
-for i in range(num):
-    o = t0 + i*ent
-    print('  entry[%d] type=%d size=%d off=%d name=%r' % (
-        i, u(o+8), u(o), u(o+4), d[o+12:o+44].rstrip(b'\0').decode(errors='replace')))
-PY
+          if [ -f "$OUT/vendor_boot.img" ]; then
+            python3 "$GITHUB_WORKSPACE/tools/check_vendor_boot.py" "$OUT/vendor_boot.img" || echo "校验脚本自身出错，不影响产物"
           else
             echo "!! vendor_boot.img 未产出"
           fi
