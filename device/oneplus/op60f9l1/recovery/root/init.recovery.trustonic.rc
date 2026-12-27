@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: Apache-2.0
+# Trustonic MobiCore + KeyMint 3 (AIDL) + Gatekeeper 1 (AIDL)
+#
+# The service arguments mirror the stock vendor/etc/init/trustonic.rc of the
+# firmware this image was built for, but only reference TA blobs that actually
+# exist in this ramdisk.  Stock starts these services through vendor init
+# (class early_hal); TWRP does not run vendor init, so the same services are
+# declared here and started by init.recovery.mt6989.rc once /vendor, /odm and
+# the persist registry are mounted.
+#
+# --P1 must point at the persist partition's mcRegistry directory.  It cannot
+# live under /mnt/vendor because that is a read-only erofs mount, so the
+# persist partition is mounted at /mnt/persist by mount_vendor.sh.  With the
+# old --P1 path the daemon aborted with status 6 and init restarted it every
+# five seconds, so the TEE never came up.
+
+service mobicore /vendor/bin/mcDriverDaemon \
+    --P1 /mnt/persist/mcRegistry \
+    -r /vendor/app/mcRegistry/06090000000000000000000000000000.drbin \
+    -r /vendor/app/mcRegistry/020f0000000000000000000000000000.drbin \
+    -r /vendor/app/mcRegistry/05120000000000000000000000000001.drbin \
+    -r /vendor/app/mcRegistry/07150000000000000000000000000000.drbin \
+    -r /vendor/app/mcRegistry/07170000000000000000000000000000.drbin \
+    -r /vendor/app/mcRegistry/07210000000000000000000000000000.drbin \
+    -r /vendor/app/mcRegistry/08050000000000000000000000003419.drbin \
+    -r /vendor/app/mcRegistry/40188311faf343488db888ad39496f9a.drbin \
+    -r /vendor/app/mcRegistry/5020170115e016302017012521300000.drbin \
+    -r /odm/vendor/app/mcRegistry/034c0000000000000000000000000000.drbin \
+    -r /odm/vendor/app/mcRegistry/035c0000000000000000000000000000.drbin \
+    -r /odm/vendor/app/mcRegistry/09070000000000000000000000000000.drbin \
+    -r /vendor/app/mcRegistry/0706000000000000000000000000004d.tlbin \
+    -r /vendor/app/mcRegistry/07061000000000000000000000000000.tlbin \
+    -r /odm/vendor/app/mcRegistry/070f0000000000000000000000000a0a.tlbin \
+    -r /odm/vendor/app/mcRegistry/09080000000000000000000000000000.tlbin
+    class core
+    user system
+    group system
+    # NO "priority -20" here: init's SetProcessAttributes() does setuid(system)
+    # first and setpriority() afterwards; raising priority needs CAP_SYS_NICE, so
+    # it fails ("init: cannot set attribute for mobicore: setpriority failed:
+    # Permission denied") -> LOG(FATAL) -> the forked child aborts (exit 6) and
+    # the service crash-loops forever, so the TEE never comes up.
+    disabled
+    # The binaries live in the recovery ramdisk rootfs (u:object_r:rootfs:s0),
+    # so init cannot derive a domain from the file context.  State it explicitly;
+    # recovery runs permissive anyway.
+    seclabel u:r:su:s0
+
+service vendor.keymint-trustonic /vendor/bin/hw/android.hardware.security.keymint@3.0-service.trustonic
+    class early_hal
+    user system
+    group system
+    disabled
+    seclabel u:r:su:s0
+
+service vendor.gatekeeper-default /vendor/bin/hw/android.hardware.gatekeeper-service.trustonic
+    class early_hal
+    user system
+    disabled
+    seclabel u:r:su:s0
+
+# Optional extras (not required for /data decryption; enable after first light)
+# service soter_hal /vendor/bin/hw/vendor.trustonic.soter@1.0-service
+#     class late_start
+#     user system
+#     group system
+#     disabled

@@ -1,0 +1,280 @@
+name: Build YARP for OnePlus Ace 5 Racing (PLF110 / op60f9l1)
+
+# YARP = Yet Another Recovery Project (TWRP-Test twrp-16.0 branch, LVGL gui2).
+# Reference: https://github.com/xiaomi-mt6991-twrp/twrp_device_xiaomi_dash
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths-ignore:
+      - 'README.md'
+      - '*.md'
+      - 'stock/**'
+      - '.github/workflows/**'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      TWRP_SOURCE: ${{ github.workspace }}/twrp
+      DEVICE_REPO: ${{ github.workspace }}/workspace/device-repo
+    steps:
+      - name: Free disk space
+        run: |
+          echo "== before =="; df -h / /mnt || true
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache \
+            /usr/local/share/boost \
+            /opt/android-sdk \
+            /usr/lib/android-sdk \
+            /usr/local/lib/node_modules \
+            /usr/share/swift \
+            /usr/local/.ghcup \
+            /opt/microsoft || true
+          sudo apt-get clean
+          echo "== after =="; df -h / /mnt || true
+
+      - name: Add swap space
+        run: |
+          swapon --show || true
+          free -h
+          sudo rm -f /swapfile-ci
+          sudo fallocate -l 16G /swapfile-ci || sudo dd if=/dev/zero of=/swapfile-ci bs=1M count=16384 status=none
+          sudo chmod 600 /swapfile-ci
+          sudo mkswap /swapfile-ci
+          sudo swapon /swapfile-ci
+          swapon --show
+          free -h
+          df -h /
+
+      - name: Prepare build host
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential flex git-lfs gperf lib32z1-dev libelf-dev \
+            libssl-dev libxml2-utils lz4 lzop rsync squashfs-tools \
+            unzip xsltproc zip zlib1g-dev cpio libncurses-dev python3 \
+            xz-utils ca-certificates file
+          mkdir -p "$HOME/bin"
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "$HOME/bin/repo"
+          chmod +x "$HOME/bin/repo"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          git config --global user.name "Recovery Builder"
+          git config --global user.email "recovery-builder@users.noreply.github.com"
+          git config --global advice.detachedHead false
+          df -h .
+
+      - name: Checkout build repo
+        uses: actions/checkout@v4
+        with:
+          path: workspace/device-repo
+          fetch-depth: 1
+
+      - name: Sync YARP / TWRP 16.0 source
+        run: |
+          set -e
+          mkdir -p "$TWRP_SOURCE"
+          cd "$TWRP_SOURCE"
+          repo init --depth=1 \
+            -u https://github.com/TWRP-Test/platform_manifest_twrp_aosp.git \
+            -b twrp-16.0
+          repo sync -c -j"$(nproc)" --no-tags --no-clone-bundle --optimized-fetch
+          # git object stores are not needed after checkout; reclaim disk space.
+          rm -rf .repo/project-objects .repo/projects .repo/logs
+          du -sh "$TWRP_SOURCE"
+          df -h .
+
+      - name: Copy device tree (already in this repo)
+        run: |
+          set -e
+          mkdir -p "$TWRP_SOURCE/device/oneplus"
+          cp -a "$DEVICE_REPO/device/oneplus/op60f9l1" "$TWRP_SOURCE/device/oneplus/op60f9l1"
+          ls -la "$TWRP_SOURCE/device/oneplus/op60f9l1"
+
+      - name: Patch TWRP source (unmap /mnt + GUI labels)
+        run: |
+          set -e
+          python3 "$DEVICE_REPO/patch_twrp.py" "$TWRP_SOURCE/bootable/recovery/partitionmanager.cpp"
+          python3 "$DEVICE_REPO/patch_gui.py" "$TWRP_SOURCE/bootable/recovery"
+
+      - name: Build YARP vendor_boot image
+        shell: bash
+        env:
+          ALLOW_MISSING_DEPENDENCIES: "true"
+          BUILD_BROKEN_MISSING_REQUIRED_MODULES: "true"
+          BUILD_BROKEN_DUP_RULES: "true"
+        run: |
+          set -eo pipefail
+          cd "$TWRP_SOURCE"
+          source build/envsetup.sh
+          lunch twrp_op60f9l1-bp2a-eng
+          # Use full parallelism: this is the config that succeeded in run #13.
+          # -j2 dragged the build to ~46 min and still hit runner timeouts.
+          m -j"$(nproc)" vendorbootimage
+          test -s out/target/product/op60f9l1/vendor_boot.img
+          ls -lh out/target/product/op60f9l1/
+
+      # Preserve the expensive build output immediately: if a later packaging
+      # step fails, we can re-pack from this artifact instead of rebuilding.
+      - name: 保存编译中间产物
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yarp-aosp-ramdisk-${{ github.sha }}
+          path: ${{ env.TWRP_SOURCE }}/out/target/product/op60f9l1/vendor_boot.img
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 14
+
+      - name: Pack YARP for each kernel version
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$TWRP_SOURCE"
+
+          # Build an avbtool wrapper from the in-tree script.
+          AVB_SRC="$(find "$TWRP_SOURCE/external/avb" -maxdepth 1 -type f -name 'avbtool*' | head -1)"
+          echo "avbtool source: $AVB_SRC"
+          {
+            echo '#!/bin/sh'
+            echo 'exec python3 "'"$AVB_SRC"'" "$@"'
+          } > "$HOME/bin/avbtool"
+          chmod +x "$HOME/bin/avbtool"
+          export PATH="$HOME/bin:$PATH"
+
+          # Same structure as the known-good run #13 image: the AOSP-built
+          # vendor_boot (prebuilt platform + YARP recovery fragment + prebuilt
+          # DTB) sealed with each firmware's own stock AVB salt/fingerprint and
+          # partition size.
+          # The earlier "cross" experiment (trimmed stock platform + stock DTB
+          # per firmware) boot-looped on 16.0.8.302 and broke normal system boot
+          # with the 15.0.2.104 variant, so it is reverted.
+          #   <firmware version>|<kernel version>|<stock vendor_boot file>
+          VERSIONS=(
+            "17.0.0.101|6.1.157|vendor_boot-17.0.0.101.img.xz"
+          )
+
+          AOSP_IMG="out/target/product/op60f9l1/vendor_boot.img"
+          test -s "$AOSP_IMG"
+
+          mkdir -p "$GITHUB_WORKSPACE/stock" "$GITHUB_WORKSPACE/out"
+          for entry in "${VERSIONS[@]}"; do
+            IFS='|' read -r fwver kver stockfile <<< "$entry"
+            echo "=== packing for kernel $kver (firmware $fwver) ==="
+            outdir="$GITHUB_WORKSPACE/out/$kver"
+            mkdir -p "$outdir"
+            stock_img="$GITHUB_WORKSPACE/stock/vendor_boot-$fwver.img"
+            xz -dc "$DEVICE_REPO/stock/$stockfile" > "$stock_img"
+            test "$(stat -c %s "$stock_img")" = "67108864"
+
+            python3 device/oneplus/op60f9l1/tools/pack_vendor_boot.py \
+              --mode aosp \
+              --stock "$stock_img" \
+              --recovery "$AOSP_IMG" \
+              --out "$outdir/vendor_boot_yarp.img"
+            # Same as run #13: the AOSP-built vendor_boot without AVB footer.
+            cp "$AOSP_IMG" "$outdir/vendor_boot_yarp_aosp.img"
+
+            {
+              echo "### kernel $kver / firmware $fwver"
+              python3 device/oneplus/op60f9l1/tools/vboot_v4.py info "$outdir/vendor_boot_yarp.img"
+              echo
+              echo "### AVB info"
+              avbtool info_image --image "$outdir/vendor_boot_yarp.img"
+            } > "$outdir/verify.txt"
+
+            ( cd "$outdir" && sha256sum vendor_boot_yarp.img vendor_boot_yarp_aosp.img > all_img.sha256 )
+            cat "$outdir/all_img.sha256"
+          done
+
+      - name: 预发布（上传产物）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yarp-op60f9l1-${{ github.sha }}
+          path: |
+            out/*/vendor_boot_yarp.img
+            out/*/vendor_boot_yarp_aosp.img
+            out/*/all_img.sha256
+            out/*/verify.txt
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 14
+
+      - name: 创建 GitHub Pre-release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          # 本次构建的实情简写：由 release_note.txt 提供，每次构建前更新。
+          # 若文件不存在或为空，则回退到通用说明，保证 workflow 不会失败。
+          NOTE_FILE="$DEVICE_REPO/release_note.txt"
+          if [ -s "$NOTE_FILE" ]; then
+            CHANGELOG="$(cat "$NOTE_FILE")"
+          else
+            CHANGELOG="（本次未填写实情简写）"
+          fi
+
+          VERSIONS=(
+            "17.0.0.101|6.1.157"
+          )
+          # 一个 Pre-release 收录全部内核版本；文件按内核版本命名区分。
+          : > out/all_img.sha256
+          for entry in "${VERSIONS[@]}"; do
+            IFS='|' read -r fwver kver <<< "$entry"
+            outdir="out/$kver"
+            test -s "$outdir/vendor_boot_yarp.img"
+            cp "$outdir/vendor_boot_yarp.img" "$outdir/vendor_boot_yarp_$kver.img"
+            cp "$outdir/vendor_boot_yarp_aosp.img" "$outdir/vendor_boot_yarp_aosp_$kver.img"
+            ( cd "$outdir" && sha256sum "vendor_boot_yarp_$kver.img" "vendor_boot_yarp_aosp_$kver.img" >> "$GITHUB_WORKSPACE/out/all_img.sha256" )
+          done
+          cat out/all_img.sha256
+
+          TITLE="YARP 预发布 — $CHANGELOG"
+          NOTES="本次更新：
+          $CHANGELOG
+
+          ---
+
+          仅对应 ColorOS 17.0.0.101 / 内核 6.1.157 / PLF110：
+
+          - \`vendor_boot_yarp_6.1.157.img\`（刷这个）
+          - \`vendor_boot_yarp_aosp_6.1.157.img\`（仅供排查，不刷）
+
+          \`all_img.sha256\`：全部镜像的 sha256。
+
+          两个镜像的基础内容相同（设备树 prebuilt platform + YARP recovery 分片 + prebuilt DTB），
+          AVB footer 的 salt/fingerprint 按本固件原厂 vendor_boot 重算。
+
+          提交: ${{ github.sha }}
+          构建运行: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+          # Upload the renames inside out/<kernel>/ (the glob in the repo root
+          # out/ matched nothing, which is what broke run #21's release step).
+          ASSETS=()
+          for entry in "${VERSIONS[@]}"; do
+            IFS='|' read -r fwver kver <<< "$entry"
+            ASSETS+=("out/$kver/vendor_boot_yarp_$kver.img"
+                     "out/$kver/vendor_boot_yarp_aosp_$kver.img")
+          done
+          ASSETS+=("out/all_img.sha256")
+
+          # 每次构建发一个全新的 pre-release：TAG 含时间戳，绝不覆盖旧版。
+          # gh release 子命令默认按当前目录的 git 仓库找 repo，所以显式带 --repo。
+          TAG="yarp-pre-$(date +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" \
+            --repo "${{ github.repository }}" \
+            --prerelease \
+            --title "$TITLE" \
+            --notes "$NOTES" \
+            "${ASSETS[@]}"
+          echo "release $TAG ready"

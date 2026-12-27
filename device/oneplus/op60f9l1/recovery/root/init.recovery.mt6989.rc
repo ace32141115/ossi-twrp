@@ -1,0 +1,197 @@
+# SPDX-License-Identifier: Apache-2.0
+# TWRP init for OnePlus Ace 5 Racing (PLF110 / op60f9l1 / MT6989)
+import /init.recovery.trustonic.rc
+
+on early-init
+    # Bring-up is permissive; vendor TEE services are not labelled for recovery.
+    exec u:r:init:s0 root root -- /system/bin/toybox setenforce 0
+
+on init
+    # MTK USB0 UDC is 11201000.usb0 (stock init.recovery.mt6989.rc + usb.rc).
+    setprop sys.usb.configfs 1
+    setprop sys.usb.controller "11201000.usb0"
+    setprop vendor.usb.controller "11201000.usb0"
+    # mtk_plpath_utils is not required for bring-up; keep its nodes for fastbootd.
+    symlink /dev/block/mapper/pl_a /dev/block/by-name/preloader_raw_a
+    symlink /dev/block/mapper/pl_b /dev/block/by-name/preloader_raw_b
+
+on fs
+    # persist is mounted by early_tee.sh (see `on post-fs-data` below), NOT
+    # under /mnt/vendor: /mnt/vendor is a read-only erofs mount in recovery and
+    # a persist mountpoint below it can't be created.  persist -> /mnt/persist.
+
+    # Trustonic MobiCore character devices (mirrors stock vendor/etc/ueventd.rc)
+    chown system system /dev/mobicore
+    chmod 0600 /dev/mobicore
+    chown system system /dev/mobicore-user
+    chmod 0660 /dev/mobicore-user
+    chown system system /dev/teeperf
+    chmod 0660 /dev/teeperf
+
+    # /dev/sec is the Trustonic secure-world communication channel.  In recovery
+    # the kernel creates it as root:root 0600, but mcDriverDaemon runs as
+    # "user system".  Without this the TEE cannot mount its secure storage:
+    #   Trustonic TEE: [STH2] WARNING Partition 1 not available
+    #   Trustonic TEE: ERROR -62 wait_mcp_notification: no answer after 10s
+    #   Trustonic TEE: ERROR Failed to mount partition 1 after 10 attempts
+    # Stock (system) ueventd sets root:system 0660 - mirror it here.  Verified on
+    # device: after this fix TEE fully initialises (rpmb_ops:drRpmbInit, DrDice,
+    # tee-android-services) and the "Partition 1 not available" errors stop.
+    chown root system /dev/sec
+    chmod 0660 /dev/sec
+
+    # Touch / display debug nodes
+    chown system system /dev/touch
+    chmod 0660 /dev/touch
+    mkdir /data/vendor/touch 0771 system system
+    mkdir /data/vendor/touchconfig 0771 system system
+
+# Bring the Trustonic TEE + KeyMint/Gatekeeper HALs + keystore2 up
+# synchronously, BEFORE TWRP's recovery binary is started (on boot ->
+# class_start default).  DecryptData() runs inside TWPartitionManager::Init()
+# right after twrp.storage.ready=1, so the old async path (mount-vendor
+# triggered on that property) always lost the race and metadata decryption
+# failed at boot.
+on post-fs-data
+    # NOTE: `exec` must carry an explicit seclabel.  Without one init calls
+    # ComputeContextFromExecutable() on /system/bin/sh and refuses to fork when
+    # the filesystem label yields no domain transition from init ("File ... has
+    # incorrect label or no domain transition ... this error shows up even in
+    # permissive mode").  The old `exec -- ...` silently never ran, which is why
+    # /tmp/early_tee.log never appeared and TEE/KeyMint came up too late.
+    exec u:r:su:s0 -- /system/bin/sh /early_tee.sh
+
+on property:twrp.storage.ready=1
+    # TWRP's lpmapper has created the super logical partitions by now.
+    start mount-vendor
+
+# NOTE: do NOT start the KeyMint/Gatekeeper HALs from
+# "ro.vendor.trustonic.ready=true".  That prop flips before the dynamic
+# KeyMint VersionInfo props (release / security_patch / vendor.security_patch)
+# are overridden; HAL_Configure reads those once at process start, so an early
+# start pins stale build-time values and metadata decryption fails whenever an
+# OTA bumps the patch date (16.0.9 -> 2026-07-01, 16.1 -> 2026-08-01,
+# ColorOS 17 -> 2026-09-01).  Flow now:
+#   * early_tee.sh (post-fs-data, sync): mounts persist + brings up
+#     mcDriverDaemon only (no KeyMint HAL / keystore2);
+#   * trustonic_start.sh (below, started by mount_vendor.sh once
+#     twrp.storage.ready=1): reads the installed system/vendor patch levels,
+#     resetprops them, starts KeyMint/Gatekeeper + keystore2 and waits until
+#     they run, then sets sys.op60f9l1.tee_ready=1;
+#   * TWRP patch (patch_twrp.py) waits for sys.op60f9l1.tee_ready=1 right
+#     before DecryptData(), so the start is synchronous with decryption.
+
+on boot
+    # Show adb by default, like stock recovery (persist.sys.usb.config=adb).
+    setprop sys.usb.config adb
+    # Start the touch-driven vibration helper.  This daemon is marked
+    # "disabled" (so it is not pulled in by any class_start) and must be
+    # started explicitly here; otherwise there is no vibration at all after
+    # a reboot.
+    start vibrator_touchd
+
+# ---------------------------------------------------------------------------
+# USB configfs MTP (TWRP userspace MTP over FunctionFS)
+#
+# TWRP's MTP is a userspace server (mtp/twrp/TwrpMtp.cpp) that talks to the
+# kernel through FunctionFS: it opens /dev/usb-ffs/mtp/ep0, writes the MTP
+# descriptors and then sets sys.usb.ffs.mtp.ready=1; a device-side init
+# trigger must bind functions/ffs.mtp to the configfs gadget.  TWRP's bundled
+# recovery etc/init.rc only handles adb/sideload/fastboot on configfs and its
+# etc/init.recovery.usb.rc only covers the legacy /sys/class/android_usb path,
+# so on this GKI configfs device toggling MTP in the GUI used to tear down the
+# gadget (sys.usb.config=none) and then bind nothing -> USB went dead.
+#
+# Ported from the reference tree twrp_device_xiaomi_dash
+# (recovery/root/init.recovery.usb.rc), which is known-good MTP on this MTK
+# platform family.  The previous port here was missing / wrong:
+#   * os_desc (Microsoft OS descriptor): without use=1 + "MSFT100" qw_sign +
+#     the os_desc/b.1 symlink + compatible_id "MTP", Windows never loads the
+#     MTP (WPD) driver, so the device enumerates but shows as an unknown
+#     composite / no MTP storage.
+#   * functionfs must be mounted uid/gid 1024 (AID_MTP), not 1000 (system).
+#   * no_disconnect=1 so a host-side re-enumeration doesn't drop the FFS.
+#   * sys.usb.ffs.mtp.ready must be reset to 0 on disconnect, otherwise a
+#     second MTP toggle never re-fires the bind trigger.
+# ---------------------------------------------------------------------------
+on boot && property:sys.usb.configfs=1
+    # Microsoft OS descriptor: lets Windows auto-load the MTP driver.
+    write /config/usb_gadget/g1/os_desc/use 1
+    write /config/usb_gadget/g1/os_desc/b_vendor_code 0x1
+    write /config/usb_gadget/g1/os_desc/qw_sign "MSFT100"
+    symlink /config/usb_gadget/g1/configs/b.1 /config/usb_gadget/g1/os_desc/b.1
+
+    mkdir /config/usb_gadget/g1/functions/ffs.mtp 0770 shell shell
+    mkdir /config/usb_gadget/g1/functions/ffs.ptp 0770 shell shell
+    write /config/usb_gadget/g1/functions/ffs.mtp/os_desc/interface.MTP/compatible_id "MTP"
+
+    mkdir /dev/usb-ffs/mtp 0770 1024 1024
+    mount functionfs mtp /dev/usb-ffs/mtp rmode=0770,fmode=0660,uid=1024,gid=1024,no_disconnect=1
+    mkdir /dev/usb-ffs/ptp 0770 1024 1024
+    mount functionfs ptp /dev/usb-ffs/ptp rmode=0770,fmode=0660,uid=1024,gid=1024,no_disconnect=1
+
+on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=1
+    start adbd
+
+on property:sys.usb.config=mtp,adb && property:sys.usb.ffs.ready=1 && property:sys.usb.ffs.mtp.ready=1 && property:sys.usb.configfs=1
+    write /config/usb_gadget/g1/idVendor 0x18D1
+    write /config/usb_gadget/g1/idProduct 0x4EE2
+    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "mtp_adb"
+    rm /config/usb_gadget/g1/configs/b.1/f1
+    rm /config/usb_gadget/g1/configs/b.1/f2
+    symlink /config/usb_gadget/g1/functions/ffs.mtp /config/usb_gadget/g1/configs/b.1/f1
+    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f2
+    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+    setprop sys.usb.state ${sys.usb.config}
+
+on property:sys.usb.config=none && property:sys.usb.configfs=1
+    setprop sys.usb.ffs.mtp.ready 0
+    rm /config/usb_gadget/g1/configs/b.1/f2
+
+# Mount the stock vendor/odm of the running firmware under /mnt so that the
+# ramdisk's own /vendor (bundled KeyMint/Gatekeeper/mcRegistry) stays visible.
+service mount-vendor /system/bin/sh /mount_vendor.sh
+    class core
+    user root
+    group root
+    disabled
+    # oneshot: without it init restarts the script every time it exits (~5 s),
+    # which re-ran mount_vendor.sh constantly and stacked duplicate mounts.
+    oneshot
+    seclabel u:r:su:s0
+
+# Override the dynamic KeyMint VersionInfo props (release / security_patch /
+# vendor.security_patch read from the installed system/vendor), then start
+# vendor.keymint-trustonic + gatekeeper + keystore2 and wait until they run.
+# Started by mount_vendor.sh on twrp.storage.ready=1; TWRP's patch
+# (patch_twrp.py) blocks before DecryptData() until sys.op60f9l1.tee_ready=1.
+service trustonic-start /system/bin/sh /trustonic_start.sh
+    class core
+    user root
+    group root
+    disabled
+    oneshot
+    seclabel u:r:su:s0
+
+# Stock AIDL vibrator HAL (from /odm).  Needs the framework and device VINTF
+# entries for android.hardware.vibrator IVibrator/default.
+service vendor.oplus.vibrator /mnt/odm/bin/hw/vendor.oplus.hardware.vibrator-service
+    class late_start
+    user system
+    group system input
+    setenv LD_LIBRARY_PATH /mnt/vendor/lib64:/mnt/odm/lib64:/system/lib64
+    setenv RICHTAP_DEVICE_PATH /dev/awinic_haptic
+    setenv ENV_RICHTAP_CONFIG_PATH /mnt/odm/etc/aac_richtap.config
+    disabled
+    seclabel u:r:su:s0
+
+# Touch-driven vibration helper (regulator-vibrator LED class device).
+# The stock Oplus AIDL vibrator HAL cannot drive this hardware in recovery
+# ("vibrator device is unknown"), so this daemon pulses
+# /sys/class/leds/vibrator/brightness on finger-down events.
+service vibrator_touchd /system/bin/vibrator_touchd
+    class late_start
+    user root
+    group root input
+    disabled
+    seclabel u:r:su:s0
